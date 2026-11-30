@@ -84,7 +84,8 @@ def week_breakdown(days: list) -> dict:
     Parking: weekly total capped at £10.50; if over, every parked day is scaled
     down by the same factor (= split evenly), so Fran's share doesn't depend on
     which days of the week she rode.
-    Fran's portion of a day: you = 2 units, Fran = 1 per trip (there/back).
+    Fran pays half the petrol of each leg she's on, and half the day's
+    parking if she came at all (one way or both).
     """
     rows = []
     for day in days:
@@ -106,9 +107,8 @@ def week_breakdown(days: list) -> dict:
     fran_total = fran_pet = fran_park = 0.0
     for r in rows:
         r["parking"] = r["parking_raw"] * factor
-        portion      = r["trips"] / (2 + r["trips"]) if r["trips"] else 0.0
-        r["fran_pet"]  = round(r["petrol"] * portion, 2)
-        r["fran_park"] = round(r["parking"] * portion, 2)
+        r["fran_pet"]  = round(r["trips"] * PETROL_EACH_WAY / 2, 2)
+        r["fran_park"] = round(r["parking"] / 2, 2) if r["trips"] else 0.0
         r["fran_owes"] = round(r["fran_pet"] + r["fran_park"], 2)
         fran_pet   += r["fran_pet"]
         fran_park  += r["fran_park"]
