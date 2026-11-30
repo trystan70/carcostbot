@@ -1,16 +1,22 @@
 """
-Car cost bot DB — v6
-JSON file store instead of SQLite — no external dependencies.
+Car cost bot DB — v7 (email version)
+JSON file store — no external dependencies.
 """
 import json
 import os
+import threading
+from datetime import date
 from pathlib import Path
 
-DATA_FILE        = os.environ.get("DATA_FILE", "/data/carbot.json")
-PETROL_COST      = 3.10
-WEEKDAY_RATE     = 3.50
-EVENING_RATE     = 2.50
-WEEKLY_CAP       = 10.50
+DATA_FILE = os.environ.get("DATA_FILE", "/data/carbot.json")
+
+# University of Warwick staff parking (pay-per-use tariff)
+WEEKDAY_RATE    = 3.50   # Mon–Fri daytime, covers that evening too
+EVENING_RATE    = 2.50   # evenings (5pm–8am) & weekends
+WEEKLY_CAP      = 10.50  # max charged per week
+PETROL_EACH_WAY = 1.82
+
+_lock = threading.Lock()
 
 
 def _load() -> dict:
@@ -26,156 +32,96 @@ def _save(data: dict):
     p.write_text(json.dumps(data, indent=2))
 
 
-def _day(data: dict, day: str) -> dict:
-    if day not in data:
-        data[day] = {
-            "friend1_morning": 0, "friend1_evening": 0,
-            "friend2_morning": 0, "friend2_evening": 0,
-            "friend3_morning": 0, "friend3_evening": 0,
-            "parking_type": "none", "extra_passengers": 0,
-            "skipped": 0, "evening_logged": 0,
-        }
-    return data[day]
+def _default_parking(day: str) -> str:
+    return "evening" if date.fromisoformat(day).weekday() >= 5 else "day"
 
 
-def init(): pass  # no-op, file created on first write
+def get_day(day: str) -> dict:
+    d = _load().get("days", {}).get(day, {})
+    return {
+        "there":   bool(d.get("there", 0)),
+        "back":    bool(d.get("back", 0)),
+        "alone":   bool(d.get("alone", 0)),
+        "parking": d.get("parking", _default_parking(day)),
+    }
 
 
-def ensure_day(day: str):
-    data = _load()
-    _day(data, day)
-    _save(data)
+def save_days(entries: dict):
+    """entries = {day: {"there", "back", "alone", "parking"}}"""
+    with _lock:
+        data = _load()
+        days = data.setdefault("days", {})
+        for day, e in entries.items():
+            days[day] = {
+                "there":   1 if e["there"] else 0,
+                "back":    1 if e["back"] else 0,
+                "alone":   1 if e["alone"] else 0,
+                "parking": e["parking"],
+            }
+        _save(data)
 
 
-def set_trip(day: str, field: str, value: bool):
-    data = _load()
-    _day(data, day)[field] = 1 if value else 0
-    _save(data)
+def last_sent() -> str:
+    return _load().get("last_sent", "")
 
 
-def set_parking_type(day: str, ptype: str):
-    data = _load()
-    _day(data, day)["parking_type"] = ptype
-    _save(data)
-
-
-def set_extra_passengers(day: str, count: int):
-    data = _load()
-    _day(data, day)["extra_passengers"] = count
-    _save(data)
-
-
-def set_skipped(day: str, val: bool):
-    data = _load()
-    _day(data, day)["skipped"] = 1 if val else 0
-    _save(data)
-
-
-def set_evening_logged(day: str):
-    data = _load()
-    _day(data, day)["evening_logged"] = 1
-    _save(data)
-
-
-def is_skipped(day: str) -> bool:
-    return bool(_load().get(day, {}).get("skipped", 0))
-
-
-def is_evening_logged(day: str) -> bool:
-    return bool(_load().get(day, {}).get("evening_logged", 0))
-
-
-def has_any_data(day: str) -> bool:
-    d = _load().get(day, {})
-    return bool(d.get("evening_logged", 0)) or bool(d.get("skipped", 0))
+def set_last_sent(monday: str):
+    with _lock:
+        data = _load()
+        data["last_sent"] = monday
+        _save(data)
 
 
 def parking_rate(ptype: str) -> float:
-    if ptype == "weekday": return WEEKDAY_RATE
+    if ptype == "day":     return WEEKDAY_RATE
     if ptype == "evening": return EVENING_RATE
     return 0.0
 
 
-def day_summary(day: str) -> dict:
-    row = _load().get(day)
-    if not row:
-        return _empty_day(day)
-
-    f1t     = row["friend1_morning"] + row["friend1_evening"]
-    f2t     = row["friend2_morning"] + row["friend2_evening"]
-    f3t     = row.get("friend3_morning", 0) + row.get("friend3_evening", 0)
-    ext     = row.get("extra_passengers", 0)
-    ptype   = row.get("parking_type", "none")
-    parking = parking_rate(ptype)
-    daily   = parking + PETROL_COST
-    pool_units = 2 + f1t + f2t + f3t
-
-    def named_share(trips, cost):
-        if pool_units == 0 or trips == 0 or cost == 0:
-            return 0.0
-        return round(trips / pool_units * cost, 4)
-
-    f1_park = named_share(f1t, parking)
-    f2_park = named_share(f2t, parking)
-    f3_park = named_share(f3t, parking)
-    f1_pet  = named_share(f1t, PETROL_COST)
-    f2_pet  = named_share(f2t, PETROL_COST)
-    f3_pet  = named_share(f3t, PETROL_COST)
-
-    unit_cost     = daily / pool_units if pool_units > 0 else 0.0
-    ex_owes_each  = round(unit_cost, 2)
-    ex_owes_total = round(ex_owes_each * ext, 2)
-
-    return {
-        "date": day, "parking_type": ptype, "parking_cost": parking,
-        "petrol": PETROL_COST, "pool_units": pool_units,
-        "friend1_trips": f1t, "friend2_trips": f2t, "friend3_trips": f3t,
-        "extra_passengers": ext,
-        "f1_park": f1_park, "f2_park": f2_park, "f3_park": f3_park,
-        "f1_pet":  f1_pet,  "f2_pet":  f2_pet,  "f3_pet":  f3_pet,
-        "ex_owes_each": ex_owes_each, "ex_owes_total": ex_owes_total,
-        "unit_cost": round(unit_cost, 4),
-    }
-
-
-def _empty_day(day=""):
-    return {
-        "date": day, "parking_type": "none", "parking_cost": 0.0,
-        "petrol": 0.0, "pool_units": 2,
-        "friend1_trips": 0, "friend2_trips": 0, "friend3_trips": 0,
-        "extra_passengers": 0,
-        "f1_park": 0.0, "f2_park": 0.0, "f3_park": 0.0,
-        "f1_pet":  0.0, "f2_pet":  0.0, "f3_pet":  0.0,
-        "ex_owes_each": 0.0, "ex_owes_total": 0.0, "unit_cost": 0.0,
-    }
-
-
-def weekly_totals(days: list) -> dict:
-    f1_wd = f1_ev = f2_wd = f2_ev = f3_wd = f3_ev = 0.0
-    f1_pet = f2_pet = f3_pet = 0.0
-
+def week_breakdown(days: list) -> dict:
+    """
+    Petrol: £1.82 each way, so £3.64 for any day you drove.
+    Parking: weekly total capped at £10.50; if over, every parked day is scaled
+    down by the same factor (= split evenly), so Fran's share doesn't depend on
+    which days of the week she rode.
+    Fran's portion of a day: you = 2 units, Fran = 1 per trip (there/back).
+    """
+    rows = []
     for day in days:
-        s     = day_summary(day)
-        ptype = s["parking_type"]
-        if ptype == "weekday":
-            f1_wd += s["f1_park"]; f2_wd += s["f2_park"]; f3_wd += s["f3_park"]
-        elif ptype == "evening":
-            f1_ev += s["f1_park"]; f2_ev += s["f2_park"]; f3_ev += s["f3_park"]
-        f1_pet += s["f1_pet"]; f2_pet += s["f2_pet"]; f3_pet += s["f3_pet"]
+        e      = get_day(day)
+        trips  = int(e["there"]) + int(e["back"])
+        drove  = trips > 0 or e["alone"]
+        rows.append({
+            "date": day, "there": e["there"], "back": e["back"], "drove": drove,
+            "trips": trips,
+            "petrol": 2 * PETROL_EACH_WAY if drove else 0.0,
+            "parking_type": e["parking"] if drove else "none",
+            "parking_raw": parking_rate(e["parking"]) if drove else 0.0,
+        })
 
-    def capped(wd, ev):
-        return min(wd, WEEKLY_CAP) + min(ev, WEEKLY_CAP)
+    park_raw    = sum(r["parking_raw"] for r in rows)
+    park_capped = min(park_raw, WEEKLY_CAP)
+    factor      = park_capped / park_raw if park_raw else 0.0
 
-    f1_pr = f1_wd + f1_ev; f2_pr = f2_wd + f2_ev; f3_pr = f3_wd + f3_ev
-    f1_pc = capped(f1_wd, f1_ev)
-    f2_pc = capped(f2_wd, f2_ev)
-    f3_pc = capped(f3_wd, f3_ev)
+    fran_total = fran_pet = fran_park = 0.0
+    for r in rows:
+        r["parking"] = r["parking_raw"] * factor
+        portion      = r["trips"] / (2 + r["trips"]) if r["trips"] else 0.0
+        r["fran_pet"]  = round(r["petrol"] * portion, 2)
+        r["fran_park"] = round(r["parking"] * portion, 2)
+        r["fran_owes"] = round(r["fran_pet"] + r["fran_park"], 2)
+        fran_pet   += r["fran_pet"]
+        fran_park  += r["fran_park"]
+        fran_total += r["fran_owes"]
 
     return {
-        "friend1": round(f1_pet + f1_pc, 2),
-        "friend2": round(f2_pet + f2_pc, 2),
-        "friend3": round(f3_pet + f3_pc, 2),
-        "f1_pet": round(f1_pet, 2), "f2_pet": round(f2_pet, 2), "f3_pet": round(f3_pet, 2),
-        "f1_park_raw": round(f1_pr, 2), "f2_park_raw": round(f2_pr, 2), "f3_park_raw": round(f3_pr, 2),
-        "f1_park_capped": round(f1_pc, 2), "f2_park_capped": round(f2_pc, 2), "f3_park_capped": round(f3_pc, 2),
+        "rows": rows,
+        "days_driven": sum(1 for r in rows if r["drove"]),
+        "days_parked": sum(1 for r in rows if r["parking_raw"]),
+        "petrol_total": round(sum(r["petrol"] for r in rows), 2),
+        "park_raw": round(park_raw, 2),
+        "park_capped": round(park_capped, 2),
+        "fran": round(fran_total, 2),
+        "fran_pet": round(fran_pet, 2),
+        "fran_park": round(fran_park, 2),
     }
