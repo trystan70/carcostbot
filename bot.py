@@ -19,12 +19,9 @@ logger = logging.getLogger(__name__)
 FRIEND       = os.environ.get("FRIEND_NAME") or os.environ.get("FRIEND_1_NAME") or "Fran"
 FORM_TOKEN   = os.environ["FORM_TOKEN"]          # secret in the form link
 BASE_URL     = os.environ.get("BASE_URL", "https://carcostbot.fly.dev").rstrip("/")
-SMTP_HOST    = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT    = int(os.environ.get("SMTP_PORT", 465))
-SMTP_USER    = os.environ["SMTP_USER"]
-SMTP_PASS    = os.environ["SMTP_PASS"]
-EMAIL_TO     = os.environ.get("EMAIL_TO") or SMTP_USER
-EMAIL_FROM   = os.environ.get("EMAIL_FROM") or SMTP_USER
+GMAIL_USER   = os.environ["GMAIL_USER"]          # same as frans-stuff
+GMAIL_PASS   = os.environ["GMAIL_APP_PASSWORD"]
+EMAIL_TO     = os.environ.get("EMAIL_TO") or GMAIL_USER
 PAYMENT_LINK = os.environ.get("PAYMENT_LINK", "")
 TZ           = ZoneInfo(os.environ.get("TIMEZONE", "Europe/London"))
 PORT         = int(os.environ.get("PORT", 8080))
@@ -81,19 +78,13 @@ def trip_label(r) -> str:
 def send_email(subject: str, text: str, html_body: str):
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"]    = EMAIL_FROM
+    msg["From"]    = f"Car Cost Bot <{GMAIL_USER}>"
     msg["To"]      = EMAIL_TO
     msg.set_content(text)
     msg.add_alternative(html_body, subtype="html")
-    if SMTP_PORT == 465:
-        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as s:
-            s.login(SMTP_USER, SMTP_PASS)
-            s.send_message(msg)
-    else:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as s:
-            s.starttls()
-            s.login(SMTP_USER, SMTP_PASS)
-            s.send_message(msg)
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
+        s.login(GMAIL_USER, GMAIL_PASS)
+        s.send_message(msg)
 
 
 def ask_question() -> str:
@@ -258,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts[2] == "summary":
                 b    = db.week_breakdown(week_days(monday))
                 note = "" if qs.get("sent", ["1"])[0] == "1" else \
-                       "<p class='muted'>⚠️ Couldn't send the summary email — check SMTP settings.</p>"
+                       "<p class='muted'>⚠️ Couldn't send the summary email — check the Gmail secrets.</p>"
                 return self._send(200, page(f"w/c {week_label(monday)}",
                                             summary_body(monday, b, show_edit=True) + note))
         self._send(404, "Not found", "text/plain")
